@@ -12,6 +12,8 @@ import pt.kaminho.app.data.firebase.toUserMessage
 import pt.kaminho.app.data.model.User
 import pt.kaminho.app.data.model.UserRole
 import pt.kaminho.app.data.repository.AuthRepository
+import pt.kaminho.app.data.repository.FirebaseAuthRepository
+import pt.kaminho.app.domain.AuthValidator
 
 data class AuthUiState(
     /** true enquanto se verifica se já existe sessão iniciada. */
@@ -22,7 +24,7 @@ data class AuthUiState(
 )
 
 class AuthViewModel(
-    private val repo: AuthRepository = AuthRepository(),
+    private val repo: AuthRepository = FirebaseAuthRepository(),
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(AuthUiState())
@@ -42,18 +44,12 @@ class AuthViewModel(
     }
 
     fun login(email: String, password: String) {
-        if (email.isBlank() || password.isBlank()) {
-            return setError("Preenche o email e a palavra-passe.")
-        }
+        AuthValidator.validateLogin(email, password)?.let { return setError(it) }
         launchAuth { repo.login(email.trim(), password) }
     }
 
     fun register(name: String, email: String, phone: String, password: String, role: UserRole) {
-        when {
-            name.isBlank() -> return setError("Indica o teu nome.")
-            email.isBlank() -> return setError("Indica o teu email.")
-            password.length < 6 -> return setError("A palavra-passe precisa de pelo menos 6 caracteres.")
-        }
+        AuthValidator.validateRegister(name, email, password, role)?.let { return setError(it) }
         launchAuth { repo.register(name.trim(), email.trim(), phone.trim(), password, role) }
     }
 

@@ -1,0 +1,27 @@
+name: Testes
+
+on:
+  push:
+  pull_request:
+
+# Os testes instrumentados e os das regras do Firestore precisam do emulador Android
+# e do Firebase Emulator, por isso correm localmente (ver README).
+jobs:
+  unitarios:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+      - run: chmod +x gradlew
+      - run: ./gradlew :app:testDebugUnitTest :app:jacocoTestReport
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: relatorios-testes
+          path: |
+            app/build/reports/tests/testDebugUnitTest
+            app/build/reports/jacoco/jacocoTestReport/html

@@ -7,12 +7,21 @@ import pt.kaminho.app.data.model.Driver
 import pt.kaminho.app.data.model.User
 import pt.kaminho.app.data.model.UserRole
 
-class AuthRepository(
+interface AuthRepository {
+    suspend fun register(name: String, email: String, phone: String, password: String, role: UserRole): User
+    suspend fun login(email: String, password: String): User
+
+    /** Devolve o utilizador com sessão iniciada, ou null se não houver. */
+    suspend fun currentUser(): User?
+    fun logout()
+}
+
+class FirebaseAuthRepository(
     private val auth: FirebaseAuth = FirebaseAuth.getInstance(),
     private val db: FirebaseFirestore = FirebaseFirestore.getInstance(),
-) {
+) : AuthRepository {
 
-    suspend fun register(
+    override suspend fun register(
         name: String,
         email: String,
         phone: String,
@@ -41,7 +50,7 @@ class AuthRepository(
         return user
     }
 
-    suspend fun login(email: String, password: String): User {
+    override suspend fun login(email: String, password: String): User {
         val uid = auth.signInWithEmailAndPassword(email, password).await().user?.uid
             ?: error("Não foi possível iniciar sessão.")
         return fetchUser(uid) ?: run {
@@ -50,14 +59,15 @@ class AuthRepository(
         }
     }
 
-    /** Devolve o utilizador com sessão iniciada, ou null se não houver. */
-    suspend fun currentUser(): User? {
+    override suspend fun currentUser(): User? {
         val uid = auth.currentUser?.uid ?: return null
         return fetchUser(uid)
     }
 
-    fun logout() = auth.signOut()
+    override fun logout() = auth.signOut()
 
     private suspend fun fetchUser(uid: String): User? =
-        db.collection("users").document(uid).get().await().toObject(User::class.java)
+        db.collection("users").document(uid).get().await()
+            .toObject(User::class.java)
+            ?.copy(id = uid)
 }

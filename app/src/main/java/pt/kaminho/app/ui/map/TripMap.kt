@@ -1,8 +1,13 @@
-package pt.kaminho.app.ui.passenger
+package pt.kaminho.app.ui.map
 
 import android.content.Context
 import android.graphics.Color as AndroidColor
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.DashPathEffect
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.drawable.BitmapDrawable
 import android.view.MotionEvent
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -32,15 +37,18 @@ import pt.kaminho.app.data.model.hasCoordinates
 private val PORTO = GeoPoint(41.1579, -8.6291)
 
 /**
- * Mapa do passageiro com OpenStreetMap (osmdroid): não precisa de chave nem de
- * conta de faturação. Mostra a recolha (verde) e o destino (vermelho) e enquadra
- * os dois pontos. Está isolado neste ficheiro para ser fácil trocar de fornecedor.
+ * Mapa da viagem com OpenStreetMap (osmdroid): não precisa de chave nem de
+ * conta de faturação. Mostra a recolha (verde), o destino (vermelho) e, se for
+ * passada, a posição do motorista (azul). Usado no ecrã do passageiro e do motorista.
+ * Com [path] desenha o percurso por estrada; sem ele, uma linha reta a tracejado.
  */
 @Composable
-fun PassengerMap(
+fun TripMap(
     pickup: Place?,
     destination: Place?,
     modifier: Modifier = Modifier,
+    driverPosition: Place? = null,
+    path: List<Place> = emptyList(),
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -67,13 +75,16 @@ fun PassengerMap(
 
     val from = pickup?.takeIf { it.hasCoordinates }
     val to = destination?.takeIf { it.hasCoordinates }
+    val driver = driverPosition?.takeIf { it.hasCoordinates }
 
     // Só volta a desenhar (e a mexer na câmara) quando os locais mudam.
-    LaunchedEffect(mapView, from, to, lineColor) {
+    LaunchedEffect(mapView, from, to, driver, path, lineColor) {
         render(
             map = mapView,
             from = from?.let { GeoPoint(it.lat, it.lng) },
             to = to?.let { GeoPoint(it.lat, it.lng) },
+            driver = driver?.let { GeoPoint(it.lat, it.lng) },
+            road = path.map { GeoPoint(it.lat, it.lng) },
             lineColor = lineColor,
         )
     }
@@ -121,11 +132,27 @@ private fun createMapView(context: Context): MapView {
     }
 }
 
-private fun render(map: MapView, from: GeoPoint?, to: GeoPoint?, lineColor: Int) {
+private fun render(
+    map: MapView,
+    from: GeoPoint?,
+    to: GeoPoint?,
+    driver: GeoPoint?,
+    road: List<GeoPoint>,
+    lineColor: Int,
+) {
     map.overlays.removeAll { it is Marker || it is Polyline }
 
-    // Linha reta a tracejado: indica a ligação, não o percurso real por estrada.
-    if (from != null && to != null) {
+    if (from != null && to != null && road.size >= 2) {
+        map.overlays.add(
+            Polyline().apply {
+                setPoints(road)
+                outlinePaint.color = lineColor
+                outlinePaint.strokeWidth = 10f
+                outlinePaint.strokeCap = Paint.Cap.ROUND
+            }
+        )
+    } else if (from != null && to != null) {
+        // Linha reta a tracejado: indica a ligação, não o percurso real por estrada.
         map.overlays.add(
             Polyline().apply {
                 setPoints(listOf(from, to))
@@ -137,9 +164,10 @@ private fun render(map: MapView, from: GeoPoint?, to: GeoPoint?, lineColor: Int)
     }
     from?.let { map.overlays.add(pin(map, it, "Recolha", AndroidColor.rgb(46, 125, 50))) }
     to?.let { map.overlays.add(pin(map, it, "Destino", AndroidColor.rgb(198, 40, 40))) }
+    driver?.let { map.overlays.add(pin(map, it, "Motorista", AndroidColor.rgb(21, 101, 192))) }
     map.invalidate()
 
-    moveCamera(map, from, to)
+    moveCamera(map, listOfNotNull(from, to, driver) + road)
 }
 
 private fun pin(map: MapView, point: GeoPoint, label: String, color: Int): Marker =
@@ -147,21 +175,46 @@ private fun pin(map: MapView, point: GeoPoint, label: String, color: Int): Marke
         position = point
         title = label
         setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
-        icon = icon.mutate().also { it.setTint(color) }
+        // O pino por defeito do osmdroid ignora tint/colorFilter, por isso desenhamos o nosso.
+        icon = pinDrawable(map, color)
     }
 
-private fun moveCamera(map: MapView, from: GeoPoint?, to: GeoPoint?) {
-    if (from == null && to == null) return
+private fun pinDrawable(map: MapView, color: Int): BitmapDrawable {
+    val density = map.resources.displayMetrics.density
+    val width = (28 * density).toInt()
+    val height = (40 * density).toInt()
+    val radius = width / 2f
+    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color }
+    val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        this.color = AndroidColor.WHITE
+        style = Paint.Style.STROKE
+        strokeWidth = 2 * density
+    }
+
+    val shape = Path().apply {
+        addCircle(radius, radius, radius - 2 * density, Path.Direction.CW)
+        moveTo(radius * 0.35f, radius * 1.5f)
+        lineTo(radius, height.toFloat() - density)
+        lineTo(radius * 1.65f, radius * 1.5f)
+        close()
+    }
+    canvas.drawPath(shape, fill)
+    canvas.drawCircle(radius, radius, radius - 2 * density, border)
+    canvas.drawCircle(radius, radius, radius * 0.35f, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = AndroidColor.WHITE })
+    return BitmapDrawable(map.resources, bitmap)
+}
+
+private fun moveCamera(map: MapView, points: List<GeoPoint>) {
+    if (points.isEmpty()) return
 
     val move: () -> Unit = {
-        if (from != null && to != null) {
-            map.zoomToBoundingBox(BoundingBox.fromGeoPoints(listOf(from, to)), true, 120)
+        if (points.size > 1) {
+            map.zoomToBoundingBox(BoundingBox.fromGeoPoints(points), true, 120)
         } else {
-            val single = from ?: to
-            if (single != null) {
-                map.controller.setZoom(15.0)
-                map.controller.animateTo(single)
-            }
+            map.controller.setZoom(15.0)
+            map.controller.animateTo(points.first())
         }
     }
 

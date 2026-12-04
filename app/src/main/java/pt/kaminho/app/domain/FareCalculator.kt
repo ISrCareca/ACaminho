@@ -16,18 +16,25 @@ data class RouteEstimate(
     val durationMin: Int,
 )
 
-/** Estimativa completa apresentada ao passageiro antes de pedir a viagem. */
+/**
+ * Estimativa completa apresentada ao passageiro antes de pedir a viagem.
+ * [path] tem os pontos do percurso por estrada (vazio quando é a estimativa em linha reta).
+ */
 data class FareEstimate(
     val route: RouteEstimate,
     val price: Double,
-)
+    val path: List<Place> = emptyList(),
+) {
+    val byRoad: Boolean
+        get() = path.size >= 2
+}
 
 /**
- * Cálculo da estimativa de preço (Fase 2).
+ * Cálculo da estimativa de preço.
  *
- * A distância é a distância em linha reta (Haversine) multiplicada por um fator
- * de desvio que aproxima a distância por estrada. É uma ESTIMATIVA: quando houver
- * uma API de rotas (Fases seguintes), basta substituir [estimateRoute].
+ * Com o percurso do OSRM usamos os km e minutos reais ([estimateForRoad]). Sem
+ * ligação ao serviço de rotas, a distância é a distância em linha reta (Haversine)
+ * multiplicada por um fator de desvio que aproxima a distância por estrada.
  *
  * Os valores da tarifa são provisórios e estão concentrados aqui para serem
  * fáceis de ajustar.
@@ -84,6 +91,11 @@ object FareCalculator {
     fun estimate(origin: Place, destination: Place): FareEstimate {
         val route = estimateRoute(origin, destination)
         return FareEstimate(route = route, price = estimatePrice(route))
+    }
+
+    fun estimateForRoad(distanceKm: Double, durationMin: Int, path: List<Place>): FareEstimate {
+        val route = RouteEstimate(distanceKm = distanceKm, durationMin = max(1, durationMin))
+        return FareEstimate(route = route, price = estimatePrice(route), path = path)
     }
 
     private fun roundToCents(value: Double): Double =

@@ -5,7 +5,6 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.google.firebase.firestore.ListenerRegistration
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,13 +15,24 @@ import kotlinx.coroutines.launch
 import pt.kaminho.app.data.firebase.toUserMessage
 import pt.kaminho.app.data.model.Place
 import pt.kaminho.app.data.model.Trip
+import pt.kaminho.app.data.model.hasCoordinates
+import pt.kaminho.app.data.repository.AndroidGeocodingRepository
+import pt.kaminho.app.data.repository.FirestoreTripRatingRepository
+import pt.kaminho.app.data.repository.FirestoreTripRepository
+import pt.kaminho.app.data.repository.FusedLocationRepository
 import pt.kaminho.app.data.repository.GeocodingException
 import pt.kaminho.app.data.repository.GeocodingRepository
 import pt.kaminho.app.data.repository.LocationRepository
-import pt.kaminho.app.data.repository.TripRepository
+import pt.kaminho.app.data.repository.OsrmRouteRepository
+import pt.kaminho.app.data.repository.RouteRepository
+import pt.kaminho.app.data.repository.Subscription
 import pt.kaminho.app.data.repository.TripRatingRepository
+import pt.kaminho.app.data.repository.TripRepository
 import pt.kaminho.app.domain.FareCalculator
 import pt.kaminho.app.domain.FareEstimate
+import pt.kaminho.app.domain.TripActor
+import pt.kaminho.app.domain.TripRequestValidator
+import pt.kaminho.app.domain.TripRules
 
 data class PassengerUiState(
     val busy: Boolean = false,
@@ -38,24 +48,35 @@ data class PassengerUiState(
     // Fase 2: definição da viagem e estimativa de preço.
     val pickupText: String = "",
     val destinationText: String = "",
+    val pickupError: String? = null,
+    val destinationError: String? = null,
     val pickup: Place? = null,
     val destination: Place? = null,
     val estimate: FareEstimate? = null,
     val calculating: Boolean = false,
-    val locating: Boolean = false
-)
+    val locating: Boolean = false,
+    // Percurso por estrada da viagem ativa (vazio se o serviço de rotas falhar).
+    val tripPath: List<Place> = emptyList()
+) {
+    val hasActiveTrip: Boolean
+        get() = currentTrip?.let { TripRules.isActive(it.status) } == true
+
+    val canCancel: Boolean
+        get() = TripRules.canCancel(currentTrip?.status, TripActor.PASSENGER)
+}
 
 class PassengerViewModel(
     private val geocoding: GeocodingRepository,
     private val location: LocationRepository,
-    private val repo: TripRepository = TripRepository(),
-    private val ratingRepository: TripRatingRepository = TripRatingRepository()
+    private val repo: TripRepository = FirestoreTripRepository(),
+    private val ratingRepository: TripRatingRepository = FirestoreTripRatingRepository(),
+    private val routes: RouteRepository? = null
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(PassengerUiState())
     val state: StateFlow<PassengerUiState> = _state.asStateFlow()
 
-    private var tripListener: ListenerRegistration? = null
+    private var tripSubscription: Subscription? = null
     private var loadedDriverId: String? = null
     private var loadedPassengerId: String? = null
 
@@ -79,6 +100,7 @@ class PassengerViewModel(
                         loadedDriverId = activeTrip.driverId
                         loadDriver(activeTrip.driverId)
                     }
+                    loadTripPath(activeTrip)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -95,13 +117,19 @@ class PassengerViewModel(
     fun onPickupTextChange(text: String) {
         // Alterar o texto invalida o local e a estimativa já calculados.
         _state.update {
-            it.copy(pickupText = text, pickup = null, estimate = null, error = null)
+            it.copy(pickupText = text, pickup = null, estimate = null, error = null, pickupError = null)
         }
     }
 
     fun onDestinationTextChange(text: String) {
         _state.update {
-            it.copy(destinationText = text, destination = null, estimate = null, error = null)
+            it.copy(
+                destinationText = text,
+                destination = null,
+                estimate = null,
+                error = null,
+                destinationError = null
+            )
         }
     }
 
@@ -109,8 +137,15 @@ class PassengerViewModel(
     fun calculateEstimate() {
         val start = _state.value
         if (start.calculating || start.busy) return
-        if (start.pickupText.isBlank() || start.destinationText.isBlank()) {
-            _state.update { it.copy(error = "Indica o local de recolha e o destino.") }
+
+        val validation = TripRequestValidator.validate(start.pickupText, start.destinationText)
+        if (!validation.isValid) {
+            _state.update {
+                it.copy(
+                    pickupError = validation.pickupError,
+                    destinationError = validation.destinationError
+                )
+            }
             return
         }
 
@@ -126,6 +161,19 @@ class PassengerViewModel(
                         "Não encontrámos o destino. Experimenta acrescentar a localidade."
                     )
 
+                if (FareCalculator.haversineKm(pickup, destination) < FareCalculator.MIN_TRIP_STRAIGHT_KM) {
+                    return@launch failCalculation(
+                        "A recolha e o destino são demasiado próximos."
+                    )
+                }
+
+                val road = routes?.route(pickup, destination)
+                val estimate = if (road != null) {
+                    FareCalculator.estimateForRoad(road.distanceKm, road.durationMin, road.geometry)
+                } else {
+                    FareCalculator.estimate(pickup, destination)
+                }
+
                 // Se o utilizador mexeu nos campos durante a pesquisa, descarta o resultado.
                 val now = _state.value
                 if (now.pickupText != start.pickupText ||
@@ -135,18 +183,12 @@ class PassengerViewModel(
                     return@launch
                 }
 
-                if (FareCalculator.haversineKm(pickup, destination) < FareCalculator.MIN_TRIP_STRAIGHT_KM) {
-                    return@launch failCalculation(
-                        "A recolha e o destino são demasiado próximos."
-                    )
-                }
-
                 _state.update {
                     it.copy(
                         calculating = false,
                         pickup = pickup,
                         destination = destination,
-                        estimate = FareCalculator.estimate(pickup, destination)
+                        estimate = estimate
                     )
                 }
             } catch (e: CancellationException) {
@@ -195,6 +237,7 @@ class PassengerViewModel(
                     it.copy(
                         locating = false,
                         pickupText = name,
+                        pickupError = null,
                         pickup = here.copy(name = name),
                         estimate = null
                     )
@@ -221,13 +264,14 @@ class PassengerViewModel(
 
     fun cancelCurrentTrip(passengerId: String) {
         val trip = _state.value.currentTrip ?: return
+        if (!_state.value.canCancel) return
         viewModelScope.launch {
             _state.update { it.copy(busy = true, error = null) }
             try {
                 val cancelled = repo.cancelTrip(
                     tripId = trip.id,
                     actorId = passengerId,
-                    actorIsDriver = false
+                    actor = TripActor.PASSENGER
                 )
                 _state.update {
                     it.copy(
@@ -249,7 +293,8 @@ class PassengerViewModel(
         val pickup = start.pickup
         val destination = start.destination
         val estimate = start.estimate
-        if (pickup == null || destination == null || estimate == null || start.busy) return
+        if (pickup == null || destination == null || estimate == null) return
+        if (start.busy || start.hasActiveTrip) return
 
         viewModelScope.launch {
             loadedDriverId = null
@@ -263,7 +308,8 @@ class PassengerViewModel(
                     driverRating = null,
                     vehicleName = null,
                     vehiclePlate = null,
-                    vehiclePhotoUrl = null
+                    vehiclePhotoUrl = null,
+                    tripPath = emptyList()
                 )
             }
 
@@ -285,7 +331,8 @@ class PassengerViewModel(
                     it.copy(
                         busy = false,
                         requestSent = true,
-                        currentTrip = trip.copy(id = tripId)
+                        currentTrip = trip.copy(id = tripId),
+                        tripPath = estimate.path
                     )
                 }
                 observeTrip(tripId)
@@ -298,9 +345,9 @@ class PassengerViewModel(
     }
 
     private fun observeTrip(tripId: String) {
-        tripListener?.remove()
+        tripSubscription?.remove()
 
-        tripListener = repo.observeTrip(
+        tripSubscription = repo.observeTrip(
             tripId = tripId,
             onTripChanged = { trip ->
                 _state.update {
@@ -322,6 +369,17 @@ class PassengerViewModel(
         )
     }
 
+    private fun loadTripPath(trip: Trip) {
+        val source = routes ?: return
+        if (!trip.origin.hasCoordinates || !trip.destination.hasCoordinates) return
+        viewModelScope.launch {
+            val road = source.route(trip.origin, trip.destination) ?: return@launch
+            _state.update {
+                if (it.currentTrip?.id == trip.id) it.copy(tripPath = road.geometry) else it
+            }
+        }
+    }
+
     private fun loadDriver(driverId: String) {
         viewModelScope.launch {
             try {
@@ -330,6 +388,8 @@ class PassengerViewModel(
                 val vehicle = repo.getVehicleForDriver(driverId)
                 val liveRating = try {
                     ratingRepository.getSummary(driverId).average
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Exception) {
                     null
                 }
@@ -369,8 +429,8 @@ class PassengerViewModel(
     }
 
     override fun onCleared() {
-        tripListener?.remove()
-        tripListener = null
+        tripSubscription?.remove()
+        tripSubscription = null
         super.onCleared()
     }
 
@@ -383,8 +443,9 @@ class PassengerViewModel(
             initializer {
                 val app = checkNotNull(this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY])
                 PassengerViewModel(
-                    geocoding = GeocodingRepository(app),
-                    location = LocationRepository(app)
+                    geocoding = AndroidGeocodingRepository(app),
+                    location = FusedLocationRepository(app),
+                    routes = OsrmRouteRepository()
                 )
             }
         }

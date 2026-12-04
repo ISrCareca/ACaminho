@@ -1,7 +1,14 @@
 package pt.kaminho.app.ui.driver
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.FilterChip
+import androidx.core.content.ContextCompat
+import java.util.Locale
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -46,22 +54,54 @@ import pt.kaminho.app.data.model.DriverStatus
 import pt.kaminho.app.data.model.TripStatus
 import pt.kaminho.app.data.model.UserRole
 import pt.kaminho.app.data.model.User
+import pt.kaminho.app.domain.NearbyRequests
+import pt.kaminho.app.ui.components.ConfirmDialog
 import pt.kaminho.app.ui.components.HomeScaffold
+import pt.kaminho.app.ui.components.PendingAction
 import pt.kaminho.app.ui.components.TripRatingCard
+import pt.kaminho.app.ui.map.TripMap
 import pt.kaminho.app.viewmodel.DriverViewModel
 import pt.kaminho.app.viewmodel.VehicleViewModel
 import pt.kaminho.app.viewmodel.TripRatingViewModel
+
+private val PT = Locale("pt", "PT")
+
+private val LOCATION_PERMISSIONS = arrayOf(
+    Manifest.permission.ACCESS_FINE_LOCATION,
+    Manifest.permission.ACCESS_COARSE_LOCATION
+)
 
 @Composable
 fun DriverHomeScreen(
     user: User,
     onLogout: () -> Unit,
-    viewModel: DriverViewModel = viewModel()
+    viewModel: DriverViewModel = viewModel(factory = DriverViewModel.Factory)
 ) {
 
     val state by viewModel.state
         .collectAsStateWithLifecycle()
     val context = LocalContext.current
+
+    var pendingAction by remember { mutableStateOf<PendingAction?>(null) }
+    pendingAction?.let { action ->
+        ConfirmDialog(action = action, onDismiss = { pendingAction = null })
+    }
+
+    // US03: com localização os pedidos mostram a distância; sem ela a lista continua a funcionar.
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        if (result.values.any { granted -> granted }) viewModel.refreshLocation()
+    }
+
+    LaunchedEffect(state.status) {
+        if (state.status != DriverStatus.OFFLINE) {
+            val granted = LOCATION_PERMISSIONS.any { permission ->
+                ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+            }
+            if (granted) viewModel.refreshLocation() else locationPermissionLauncher.launch(LOCATION_PERMISSIONS)
+        }
+    }
     val hostView = LocalView.current
     SideEffect {
         // Mantém o ecrã ativo durante uma viagem; o utilizador continua a poder bloquear o telemóvel.
@@ -401,53 +441,31 @@ fun DriverHomeScreen(
                     )
             ) {
 
-                Box(
-                    modifier =
-                        Modifier.fillMaxSize(),
+                if (state.status == DriverStatus.OFFLINE) {
+                    Box(
+                        modifier =
+                            Modifier.fillMaxSize(),
 
-                    contentAlignment =
-                        Alignment.Center
-                ) {
-
-                    Column(
-                        horizontalAlignment =
-                            Alignment.CenterHorizontally
+                        contentAlignment =
+                            Alignment.Center
                     ) {
-
                         Text(
                             text =
-                                "MAPA",
-
-                            style =
-                                MaterialTheme.typography.titleLarge,
-
-                            fontWeight =
-                                FontWeight.Bold
-                        )
-
-                        Spacer(
-                            modifier =
-                                Modifier.height(6.dp)
-                        )
-
-                        Text(
-                            text =
-                                when (state.status) {
-
-                                    DriverStatus.OFFLINE ->
-                                        "Fica online para ativar a localização."
-
-                                    DriverStatus.ONLINE ->
-                                        "A localizar a tua posição..."
-
-                                    DriverStatus.ON_TRIP ->
-                                        "O mapa da viagem será apresentado aqui."
-                                },
+                                "Fica online para ativar a localização.",
 
                             style =
                                 MaterialTheme.typography.bodyMedium
                         )
                     }
+                } else {
+                    val trip = state.acceptedTrip
+                    TripMap(
+                        pickup = trip?.origin,
+                        destination = trip?.destination,
+                        driverPosition = state.driverPosition,
+                        path = if (trip != null) state.tripPath else emptyList(),
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
             }
 
@@ -485,9 +503,10 @@ fun DriverHomeScreen(
                                 Modifier.height(6.dp)
                         )
 
+                        // Os ganhos (US07) ficam para o Sprint 3.
                         Text(
                             text =
-                                "€0,00",
+                                "-",
 
                             style =
                                 MaterialTheme.typography.titleLarge,
@@ -526,7 +545,7 @@ fun DriverHomeScreen(
 
                         Text(
                             text =
-                                "0",
+                                "-",
 
                             style =
                                 MaterialTheme.typography.titleLarge,
@@ -609,13 +628,46 @@ fun DriverHomeScreen(
 
                         DriverStatus.ONLINE -> {
 
+                            if (state.driverPosition != null) {
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    FilterChip(
+                                        selected = state.maxDistanceKm == null,
+                                        onClick = { viewModel.setMaxDistance(null) },
+                                        label = { Text("Todos") }
+                                    )
+                                    NearbyRequests.MAX_DISTANCE_OPTIONS.forEach { km ->
+                                        FilterChip(
+                                            selected = state.maxDistanceKm == km,
+                                            onClick = { viewModel.setMaxDistance(km) },
+                                            label = { Text("até ${km.toInt()} km") }
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(8.dp))
+                            } else {
+                                Text(
+                                    text = "Sem localização: os pedidos aparecem sem distância.",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                            }
+
+                            val requests = state.nearbyRequests
+
                             if (
-                                state.trips.isEmpty()
+                                requests.isEmpty()
                             ) {
 
                                 Text(
                                     text =
-                                        "À espera de novos pedidos...",
+                                        if (state.trips.isEmpty()) {
+                                            "À espera de novos pedidos..."
+                                        } else {
+                                            "Não há pedidos dentro da distância escolhida."
+                                        },
 
                                     style =
                                         MaterialTheme.typography.bodyMedium
@@ -623,7 +675,8 @@ fun DriverHomeScreen(
 
                             } else {
 
-                                state.trips.forEach { trip ->
+                                requests.forEach { request ->
+                                    val trip = request.trip
 
                                     Card(
                                         modifier =
@@ -677,6 +730,22 @@ fun DriverHomeScreen(
                                                     MaterialTheme.typography.bodyMedium
                                             )
 
+                                            request.distanceKm?.let { km ->
+                                                Spacer(modifier = Modifier.height(4.dp))
+                                                Text(
+                                                    text = String.format(PT, "A %.1f km de ti", km),
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+
+                                            if (trip.estimatedPrice > 0.0) {
+                                                Text(
+                                                    text = String.format(PT, "Preço estimado: %.2f €", trip.estimatedPrice),
+                                                    style = MaterialTheme.typography.bodySmall
+                                                )
+                                            }
+
                                             Spacer(modifier = Modifier.height(6.dp))
 
                                             val passengerSummary = ratingState.targetSummaries[trip.passengerId]
@@ -702,8 +771,11 @@ fun DriverHomeScreen(
 
                                             Button(
                                                 onClick = {
-                                                    viewModel.acceptTrip(
-                                                        trip
+                                                    pendingAction = PendingAction(
+                                                        title = "Aceitar viagem?",
+                                                        message = "Recolha em ${trip.origin.name}. Depois de aceitares deixas de receber outros pedidos.",
+                                                        confirmLabel = "Aceitar",
+                                                        onConfirm = { viewModel.acceptTrip(trip) }
                                                     )
                                                 },
 
@@ -791,11 +863,11 @@ fun DriverHomeScreen(
                                 if (trip.distanceKm > 0.0 && trip.durationMin > 0) {
                                     Spacer(modifier = Modifier.height(6.dp))
                                     Text(
-                                        text = "Percurso: %.1f km · %d min".format(trip.distanceKm, trip.durationMin),
+                                        text = String.format(PT, "Percurso: %.1f km · %d min", trip.distanceKm, trip.durationMin),
                                         style = MaterialTheme.typography.bodySmall
                                     )
                                     Text(
-                                        text = "Preço estimado: € %.2f".format(trip.estimatedPrice),
+                                        text = String.format(PT, "Preço estimado: %.2f €", trip.estimatedPrice),
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Bold
                                     )
@@ -864,7 +936,12 @@ fun DriverHomeScreen(
 
                                         Button(
                                             onClick = {
-                                                viewModel.driverArrived()
+                                                pendingAction = PendingAction(
+                                                    title = "Chegaste ao local?",
+                                                    message = "O passageiro vai ser avisado de que chegaste.",
+                                                    confirmLabel = "Confirmar",
+                                                    onConfirm = viewModel::driverArrived
+                                                )
                                             },
 
                                             enabled =
@@ -889,7 +966,12 @@ fun DriverHomeScreen(
 
                                         Button(
                                             onClick = {
-                                                viewModel.startTrip()
+                                                pendingAction = PendingAction(
+                                                    title = "Iniciar viagem?",
+                                                    message = "Confirma que o passageiro já está no carro.",
+                                                    confirmLabel = "Iniciar",
+                                                    onConfirm = viewModel::startTrip
+                                                )
                                             },
 
                                             enabled =
@@ -914,9 +996,16 @@ fun DriverHomeScreen(
 
                                         Button(
                                             onClick = {
-                                                completedTripId = trip.id
-                                                completedPassengerId = trip.passengerId
-                                                viewModel.completeTrip()
+                                                pendingAction = PendingAction(
+                                                    title = "Concluir viagem?",
+                                                    message = "Confirma que chegaste ao destino.",
+                                                    confirmLabel = "Concluir",
+                                                    onConfirm = {
+                                                        completedTripId = trip.id
+                                                        completedPassengerId = trip.passengerId
+                                                        viewModel.completeTrip()
+                                                    }
+                                                )
                                             },
 
                                             enabled =
@@ -945,7 +1034,14 @@ fun DriverHomeScreen(
                                 ) {
                                     Spacer(modifier = Modifier.height(8.dp))
                                     Button(
-                                        onClick = { viewModel.cancelAcceptedTrip() },
+                                        onClick = {
+                                            pendingAction = PendingAction(
+                                                title = "Cancelar viagem?",
+                                                message = "O passageiro vai ser avisado e voltas a ficar disponível.",
+                                                confirmLabel = "Cancelar viagem",
+                                                onConfirm = viewModel::cancelAcceptedTrip
+                                            )
+                                        },
                                         enabled = !state.busy,
                                         modifier = Modifier.fillMaxWidth()
                                     ) {

@@ -25,6 +25,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
@@ -40,8 +43,11 @@ import java.util.Locale
 import pt.kaminho.app.data.model.TripStatus
 import pt.kaminho.app.data.model.UserRole
 import pt.kaminho.app.data.model.User
+import pt.kaminho.app.ui.components.ConfirmDialog
 import pt.kaminho.app.ui.components.HomeScaffold
+import pt.kaminho.app.ui.components.PendingAction
 import pt.kaminho.app.ui.components.TripRatingCard
+import pt.kaminho.app.ui.map.TripMap
 import pt.kaminho.app.viewmodel.PassengerViewModel
 import pt.kaminho.app.viewmodel.TripRatingViewModel
 
@@ -89,10 +95,12 @@ fun PassengerHomeScreen(
         }
     }
 
-    val hasActiveTrip =
-        state.currentTrip != null &&
-            state.currentTrip?.status != TripStatus.COMPLETED &&
-            state.currentTrip?.status != TripStatus.CANCELLED
+    var pendingAction by remember { mutableStateOf<PendingAction?>(null) }
+    pendingAction?.let { action ->
+        ConfirmDialog(action = action, onDismiss = { pendingAction = null })
+    }
+
+    val hasActiveTrip = state.hasActiveTrip
 
     val formLocked = hasActiveTrip || state.busy
 
@@ -110,6 +118,7 @@ fun PassengerHomeScreen(
     // Com uma viagem ativa o mapa mostra essa viagem; caso contrário, o que está a ser planeado.
     val mapPickup = if (hasActiveTrip) currentTrip?.origin else state.pickup
     val mapDestination = if (hasActiveTrip) currentTrip?.destination else state.destination
+    val mapPath = if (hasActiveTrip) state.tripPath else state.estimate?.path.orEmpty()
 
     HomeScaffold(
         title = "ACaminho",
@@ -142,9 +151,10 @@ fun PassengerHomeScreen(
                     .height(240.dp),
                 shape = RoundedCornerShape(18.dp)
             ) {
-                PassengerMap(
+                TripMap(
                     pickup = mapPickup,
                     destination = mapDestination,
+                    path = mapPath,
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -173,6 +183,8 @@ fun PassengerHomeScreen(
                         placeholder = { Text("Ex.: Rua da Constituição, Porto") },
                         singleLine = true,
                         enabled = !formLocked,
+                        isError = state.pickupError != null,
+                        supportingText = state.pickupError?.let { message -> { Text(message) } },
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -218,6 +230,8 @@ fun PassengerHomeScreen(
                         placeholder = { Text("Ex.: Avenida da Boavista, Porto") },
                         singleLine = true,
                         enabled = !formLocked,
+                        isError = state.destinationError != null,
+                        supportingText = state.destinationError?.let { message -> { Text(message) } },
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(
                             onSearch = { if (canCalculate) viewModel.calculateEstimate() }
@@ -270,6 +284,15 @@ fun PassengerHomeScreen(
                             style = MaterialTheme.typography.bodyMedium
                         )
 
+                        Text(
+                            text = if (estimate.byRoad) {
+                                "Percurso por estrada"
+                            } else {
+                                "Sem serviço de rotas: distância aproximada"
+                            },
+                            style = MaterialTheme.typography.bodySmall
+                        )
+
                         Spacer(modifier = Modifier.height(8.dp))
 
                         Text(
@@ -285,14 +308,21 @@ fun PassengerHomeScreen(
                         Spacer(modifier = Modifier.height(8.dp))
 
                         Text(
-                            text = "Estimativa com base na distância aproximada. O preço final pode variar.",
+                            text = "É uma estimativa. O preço final pode variar com o trânsito e o percurso feito.",
                             style = MaterialTheme.typography.bodySmall
                         )
 
                         Spacer(modifier = Modifier.height(14.dp))
 
                         Button(
-                            onClick = { viewModel.requestTrip(user.id) },
+                            onClick = {
+                                pendingAction = PendingAction(
+                                    title = "Pedir viagem?",
+                                    message = "Vais pedir uma viagem por ${formatEuro(estimate.price)} (estimativa).",
+                                    confirmLabel = "Pedir",
+                                    onConfirm = { viewModel.requestTrip(user.id) }
+                                )
+                            },
                             enabled = canRequest,
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -464,10 +494,17 @@ fun PassengerHomeScreen(
                             }
                         }
 
-                        if (trip.status == TripStatus.REQUESTED) {
+                        if (state.canCancel) {
                             Spacer(modifier = Modifier.height(12.dp))
                             Button(
-                                onClick = { viewModel.cancelCurrentTrip(user.id) },
+                                onClick = {
+                                    pendingAction = PendingAction(
+                                        title = "Cancelar viagem?",
+                                        message = "O pedido deixa de estar visível para os motoristas.",
+                                        confirmLabel = "Cancelar viagem",
+                                        onConfirm = { viewModel.cancelCurrentTrip(user.id) }
+                                    )
+                                },
                                 enabled = !state.busy,
                                 modifier = Modifier.fillMaxWidth()
                             ) {

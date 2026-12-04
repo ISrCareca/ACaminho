@@ -9,8 +9,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import pt.kaminho.app.data.firebase.toUserMessage
 import pt.kaminho.app.data.model.UserRole
-import pt.kaminho.app.data.repository.RatingSummary
+import pt.kaminho.app.data.repository.FirestoreTripRatingRepository
 import pt.kaminho.app.data.repository.TripRatingRepository
+import pt.kaminho.app.domain.RatingRules
+import pt.kaminho.app.domain.RatingSummary
 
 data class TripRatingUiState(
     val tripId: String? = null,
@@ -28,7 +30,7 @@ data class TripRatingUiState(
 )
 
 class TripRatingViewModel(
-    private val repository: TripRatingRepository = TripRatingRepository()
+    private val repository: TripRatingRepository = FirestoreTripRatingRepository()
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(TripRatingUiState())
@@ -91,7 +93,7 @@ class TripRatingViewModel(
     }
 
     fun selectScore(score: Int) {
-        if (score !in 1..5 || _state.value.existingScore != null) return
+        if (!RatingRules.isValidScore(score) || _state.value.existingScore != null) return
         _state.value = _state.value.copy(selectedScore = score, error = null, message = null)
     }
 
@@ -102,7 +104,7 @@ class TripRatingViewModel(
         val raterRole = current.raterRole ?: return
         val score = current.selectedScore
 
-        if (score !in 1..5 || current.existingScore != null || current.submitting) return
+        if (!RatingRules.isValidScore(score) || current.existingScore != null || current.submitting) return
 
         _state.value = current.copy(submitting = true, message = null, error = null)
 

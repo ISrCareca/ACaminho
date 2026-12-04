@@ -1,6 +1,7 @@
 package pt.kaminho.app.domain
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import pt.kaminho.app.data.model.Place
@@ -59,6 +60,23 @@ class FareCalculatorTest {
         val route = FareCalculator.estimateRoute(aliados, aliados)
         assertEquals(0.0, route.distanceKm, 1e-9)
         assertEquals(1, route.durationMin)
+    }
+
+    @Test
+    fun roadEstimate_usesTheRouteValuesAndKeepsThePath() {
+        val path = listOf(aliados, boavista)
+        val estimate = FareCalculator.estimateForRoad(distanceKm = 6.5, durationMin = 13, path = path)
+
+        assertEquals(8.00, estimate.price, 1e-9)
+        assertEquals(path, estimate.path)
+        assertTrue(estimate.byRoad)
+        assertFalse(FareCalculator.estimate(aliados, boavista).byRoad)
+    }
+
+    @Test
+    fun roadEstimate_durationIsAtLeastOneMinute() {
+        val estimate = FareCalculator.estimateForRoad(distanceKm = 0.3, durationMin = 0, path = emptyList())
+        assertEquals(1, estimate.route.durationMin)
     }
 
     @Test

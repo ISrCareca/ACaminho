@@ -12,7 +12,9 @@ import kotlin.math.roundToInt
 
 class RoutingService(
     private val photonBaseUrl: String = "https://photon.komoot.io/api/",
-    private val osrmBaseUrl: String = "https://router.project-osrm.org/route/v1/driving/"
+    private val osrmBaseUrl: String = "https://router.project-osrm.org/route/v1/driving/",
+    private val connectTimeoutMs: Int = 12_000,
+    private val readTimeoutMs: Int = 18_000
 ) {
 
     /**
@@ -194,22 +196,6 @@ class RoutingService(
     }
 
     /**
-     * Pesquisa específica para diagnóstico do aeroporto.
-     * Devolve o JSON original do Photon para analisar os resultados.
-     */
-    suspend fun debugAirport(): String = withContext(Dispatchers.IO) {
-
-        val query = URLEncoder.encode(
-            "Aeroporto Francisco Sá Carneiro",
-            Charsets.UTF_8.name()
-        )
-
-        val url = "${photonBaseUrl}?q=$query&limit=10"
-
-        get("Photon", url)
-    }
-
-    /**
      * Executa pedidos HTTP e trata os erros de comunicação.
      */
     private fun get(
@@ -220,8 +206,8 @@ class RoutingService(
         val connection = URL(address).openConnection() as HttpURLConnection
 
         connection.requestMethod = "GET"
-        connection.connectTimeout = 12_000
-        connection.readTimeout = 18_000
+        connection.connectTimeout = connectTimeoutMs
+        connection.readTimeout = readTimeoutMs
 
         connection.setRequestProperty(
             "User-Agent",

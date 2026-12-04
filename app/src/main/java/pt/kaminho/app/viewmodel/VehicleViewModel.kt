@@ -1,17 +1,19 @@
 package pt.kaminho.app.viewmodel
 
-import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import java.time.Year
 import pt.kaminho.app.data.firebase.toUserMessage
 import pt.kaminho.app.data.model.Vehicle
+import pt.kaminho.app.data.repository.FirestoreVehicleRepository
 import pt.kaminho.app.data.repository.VehicleRepository
+import pt.kaminho.app.domain.VehicleValidation
+import pt.kaminho.app.domain.VehicleValidator
 
 data class VehicleProfileUiState(
     val loading: Boolean = false,
@@ -22,7 +24,7 @@ data class VehicleProfileUiState(
 )
 
 class VehicleViewModel(
-    private val repository: VehicleRepository = VehicleRepository()
+    private val repository: VehicleRepository = FirestoreVehicleRepository()
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(VehicleProfileUiState())
@@ -32,34 +34,21 @@ class VehicleViewModel(
 
     fun load(driverId: String) {
         if (driverId.isBlank()) {
-            _state.value = _state.value.copy(
-                loading = false,
-                error = "Não foi possível identificar o motorista."
-            )
+            _state.update { it.copy(loading = false, error = "Não foi possível identificar o motorista.") }
             return
         }
-
-        if (loadedDriverId == driverId && !_state.value.loading) {
-            return
-        }
+        if (loadedDriverId == driverId && !_state.value.loading) return
 
         loadedDriverId = driverId
         _state.value = VehicleProfileUiState(loading = true)
 
         viewModelScope.launch {
-            try {
-                val vehicle = repository.getVehicleForDriver(driverId)
-                _state.value = VehicleProfileUiState(
-                    loading = false,
-                    vehicle = vehicle
-                )
+            _state.value = try {
+                VehicleProfileUiState(vehicle = repository.getVehicleForDriver(driverId))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.value = VehicleProfileUiState(
-                    loading = false,
-                    error = e.toUserMessage()
-                )
+                VehicleProfileUiState(error = e.toUserMessage())
             }
         }
     }
@@ -72,75 +61,27 @@ class VehicleViewModel(
         plate: String,
         photoUrl: String
     ) {
-        val cleanBrand = brand.trim()
-        val cleanModel = model.trim()
-        val cleanPlate = plate.trim().uppercase()
-        val cleanPhotoUrl = photoUrl.trim()
-        val parsedYear = year.trim().toIntOrNull()
-
-        val validationError = when {
-            driverId.isBlank() -> "Não foi possível identificar o motorista."
-            cleanBrand.isBlank() -> "Indica a marca do veículo."
-            cleanModel.isBlank() -> "Indica o modelo do veículo."
-            parsedYear == null -> "Indica um ano válido para o veículo."
-            parsedYear != null && parsedYear !in 1900..(Year.now().value + 1) ->
-                "O ano deve estar entre 1900 e ${Year.now().value + 1}."
-            cleanPlate.isBlank() -> "Indica a matrícula do veículo."
-            cleanPhotoUrl.isNotBlank() && !isHttpUrl(cleanPhotoUrl) ->
-                "A fotografia deve ter um URL válido iniciado por https:// ou http://."
-            else -> null
-        }
-
-        if (validationError != null) {
-            _state.value = _state.value.copy(
-                saving = false,
-                message = null,
-                error = validationError
-            )
+        val validation = VehicleValidator.validate(driverId, brand, model, year, plate, photoUrl)
+        if (validation is VehicleValidation.Invalid) {
+            _state.update { it.copy(saving = false, message = null, error = validation.message) }
             return
         }
+        val input = (validation as VehicleValidation.Valid).vehicle
 
-        _state.value = _state.value.copy(
-            saving = true,
-            message = null,
-            error = null
-        )
+        _state.update { it.copy(saving = true, message = null, error = null) }
 
         viewModelScope.launch {
             try {
-                val savedVehicle = repository.saveVehicle(
-                    driverId = driverId,
-                    brand = cleanBrand,
-                    model = cleanModel,
-                    year = parsedYear!!,
-                    plate = cleanPlate,
-                    photoUrl = cleanPhotoUrl
-                )
-
+                val savedVehicle = repository.saveVehicle(driverId, input)
                 _state.value = VehicleProfileUiState(
-                    saving = false,
                     vehicle = savedVehicle,
                     message = "Dados do veículo guardados."
                 )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.value = _state.value.copy(
-                    saving = false,
-                    message = null,
-                    error = e.toUserMessage()
-                )
+                _state.update { it.copy(saving = false, message = null, error = e.toUserMessage()) }
             }
-        }
-    }
-
-    private fun isHttpUrl(value: String): Boolean {
-        return try {
-            val uri = Uri.parse(value)
-            (uri.scheme == "https" || uri.scheme == "http") &&
-                !uri.host.isNullOrBlank()
-        } catch (_: Exception) {
-            false
         }
     }
 }

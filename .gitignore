@@ -8,3 +8,7 @@ captures/
 .cxx/
 *.apk
 app/google-services.json
+.kotlin/
+firebase-debug.log
+firestore-debug.log
+dados-demo/

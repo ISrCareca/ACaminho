@@ -16,6 +16,11 @@ import pt.kaminho.app.data.model.Place
 /** Falha da pesquisa de moradas com uma mensagem já pronta para o utilizador. */
 class GeocodingException(message: String) : IOException(message)
 
+interface GeocodingRepository {
+    suspend fun search(query: String): Place?
+    suspend fun reverse(lat: Double, lng: Double): String?
+}
+
 /**
  * Converte moradas em coordenadas (e o inverso) com o [Geocoder] do Android.
  *
@@ -23,14 +28,14 @@ class GeocodingException(message: String) : IOException(message)
  * (Google Play Services). Sem esse serviço lança [GeocodingException]; falhas de
  * rede lançam [IOException]. As pesquisas são favorecidas para Portugal continental.
  */
-class GeocodingRepository(context: Context) {
+class AndroidGeocodingRepository(context: Context) : GeocodingRepository {
 
     private val geocoder: Geocoder by lazy {
         Geocoder(context.applicationContext, Locale("pt", "PT"))
     }
 
     /** Devolve o primeiro resultado para [query], ou null se não encontrar nada. */
-    suspend fun search(query: String): Place? {
+    override suspend fun search(query: String): Place? {
         val text = query.trim()
         if (text.isEmpty()) return null
         val address = firstByName(text) ?: return null
@@ -42,7 +47,7 @@ class GeocodingRepository(context: Context) {
     }
 
     /** Nome legível para umas coordenadas, ou null se não for possível obtê-lo. */
-    suspend fun reverse(lat: Double, lng: Double): String? =
+    override suspend fun reverse(lat: Double, lng: Double): String? =
         firstByLocation(lat, lng)?.displayName()
 
     private suspend fun firstByName(text: String): Address? {

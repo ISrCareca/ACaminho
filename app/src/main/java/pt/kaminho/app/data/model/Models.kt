@@ -68,6 +68,7 @@ data class Trip(
     val durationMin: Int = 0,
     val finalPrice: Double = 0.0,
     val status: TripStatus = TripStatus.REQUESTED,
+    val createdAt: Long? = null,
     val startedAt: Long? = null,
     val completedAt: Long? = null,
 )
